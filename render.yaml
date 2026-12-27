@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: dopamine-tunes-party
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev --no-package-lock && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/demo-tracks
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"

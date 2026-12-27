@@ -982,7 +982,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
     setCurrentTime(newPos);
   };
 
-  const handleScrubberCommit = (e: React.MouseEvent<HTMLInputElement> | React.TouchEvent<HTMLInputElement>) => {
+  const handleScrubberCommit = (e: React.SyntheticEvent<HTMLInputElement>) => {
     setIsUserScrubbing(false);
     if (!hasPlaybackControl) return;
     const target = e.currentTarget as HTMLInputElement;
@@ -1395,6 +1395,11 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
             onChange={handleScrubberChange}
             onMouseUp={handleScrubberCommit}
             onTouchEnd={handleScrubberCommit}
+            onKeyUp={(e) => {
+              if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+                handleScrubberCommit(e);
+              }
+            }}
             style={{
               background: `linear-gradient(to right, #00ff66 0%, #00ff66 ${Math.min(100, Math.max(0, progressPercent))}%, #161b22 ${Math.min(100, Math.max(0, progressPercent))}%, #161b22 100%)`,
             }}

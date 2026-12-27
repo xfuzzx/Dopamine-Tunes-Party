@@ -7,6 +7,8 @@ import fs from 'fs';
 import multer from 'multer';
 import { Readable } from 'stream';
 import { randomUUID } from 'crypto';
+import { spawn } from 'child_process';
+import ffmpeg from '@ffmpeg-installer/ffmpeg';
 import { RoomState, Track, SongSuggestion, ChatMessage, WSClientMessage, WSServerMessage, VoicePeer, PlaylistSearchResult, RoomUser } from './src/types/index.ts';
 
 const roomVoicePeers = new Map<string, Map<string, VoicePeer>>();
@@ -145,10 +147,43 @@ const storage = multer.diskStorage({
 });
 
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024; // 500MB per song
+// Opus at 160 kbps VBR keeps stereo music at a high listening quality.
+// Existing lossy files are served unchanged to avoid generation loss.
+const opusOptions = ['-vn', '-ac', '2', '-ar', '48000', '-c:a', 'libopus',
+  '-b:a', '160k', '-vbr', 'on', '-compression_level', '10', '-f', 'opus'];
+let activeEncodes = 0;
+
+function encodeOpus(input: string | Buffer, outputPath?: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const format = Buffer.isBuffer(input) ? 'wav' : path.extname(input).slice(1).toLowerCase();
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+      '-protocol_whitelist', 'file,pipe', '-f', format,
+      '-i', typeof input === 'string' ? input : 'pipe:0', ...opusOptions, outputPath || 'pipe:1'];
+    const child = spawn(process.env.FFMPEG_PATH || ffmpeg.path, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const timeout = setTimeout(() => child.kill(), 180_000);
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 8 * 1024 * 1024) child.kill();
+      else chunks.push(chunk);
+    });
+    // Drain stderr and tolerate a closed input pipe if decoding fails.
+    child.stderr.resume();
+    child.stdin.on('error', () => {});
+    child.on('error', err => { clearTimeout(timeout); reject(err); });
+    child.on('close', code => {
+      clearTimeout(timeout);
+      if (code === 0 && size <= 8 * 1024 * 1024) resolve(Buffer.concat(chunks));
+      else reject(new Error('Audio encoding failed'));
+    });
+    child.stdin.end(Buffer.isBuffer(input) ? input : undefined);
+  });
+}
 const audioMimeTypes: Record<string, string> = {
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
   '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
-  '.opus': 'audio/opus', '.wma': 'audio/x-ms-wma', '.aiff': 'audio/aiff',
+  '.opus': 'audio/ogg', '.wma': 'audio/x-ms-wma', '.aiff': 'audio/aiff',
 };
 
 const upload = multer({
@@ -299,6 +334,21 @@ const demoTrackFiles: Record<string, Buffer> = {
   'demo-2-acid-underground': generateSynthWav(30, 135, 'acid'),
   'demo-3-darkwave-district': generateSynthWav(34, 115, 'darkwave'),
 };
+const demoOpusCache = new Map<string, Promise<{ buffer: Buffer; mime: string }>>();
+
+function getDemoAudio(id: string): Promise<{ buffer: Buffer; mime: string }> {
+  let audio = demoOpusCache.get(id);
+  if (!audio) {
+    audio = encodeOpus(demoTrackFiles[id])
+      .then(buffer => ({ buffer, mime: 'audio/ogg' }))
+      .catch(() => {
+        console.warn('Demo audio compression unavailable; serving WAV.');
+        return { buffer: demoTrackFiles[id], mime: 'audio/wav' };
+      });
+    demoOpusCache.set(id, audio);
+  }
+  return audio;
+}
 
 // In-Memory Track registry for uploaded tracks metadata
 const uploadedTracksMeta = new Map<string, Track>();
@@ -383,7 +433,7 @@ getOrCreateRoom('NEON-808');
 // ================= API ENDPOINTS =================
 
 // Audio Streaming Endpoint with full HTTP Range request support
-app.get('/api/audio/:id', (req, res) => {
+app.get('/api/audio/:id', async (req, res) => {
   const trackId = req.params.id;
   if (!/^[a-zA-Z0-9._-]+$/.test(trackId) || trackId === '.' || trackId === '..') {
     res.status(400).json({ error: 'Invalid audio ID' });
@@ -392,7 +442,7 @@ app.get('/api/audio/:id', (req, res) => {
 
   // 1. Check if it's a demo track buffer
   if (Object.hasOwn(demoTrackFiles, trackId)) {
-    const buffer = demoTrackFiles[trackId];
+    const { buffer, mime } = await getDemoAudio(trackId);
     const totalSize = buffer.length;
     const range = req.headers.range;
 
@@ -409,7 +459,7 @@ app.get('/api/audio/:id', (req, res) => {
         'Content-Range': `bytes ${start}-${end}/${totalSize}`,
         'Accept-Ranges': 'bytes',
         'Content-Length': chunkSize,
-        'Content-Type': 'audio/wav',
+        'Content-Type': mime,
       });
       res.end(buffer.subarray(start, end + 1));
       return;
@@ -417,7 +467,7 @@ app.get('/api/audio/:id', (req, res) => {
 
     res.writeHead(200, {
       'Content-Length': totalSize,
-      'Content-Type': 'audio/wav',
+      'Content-Type': mime,
       'Accept-Ranges': 'bytes',
     });
     res.end(buffer);
@@ -491,7 +541,7 @@ app.post('/api/upload', (req, res) => {
     res.status(401).json({ error: 'Join a room before uploading.' });
     return;
   }
-  upload.single('audio')(req, res, (uploadErr: any) => {
+  upload.single('audio')(req, res, async (uploadErr: any) => {
     if (uploadErr) {
       if (uploadErr.code === 'LIMIT_FILE_SIZE') {
         res.status(413).json({ error: 'File exceeds the 500MB per song upload limit.' });
@@ -528,7 +578,32 @@ app.post('/api/upload', (req, res) => {
         return;
       }
 
-    const trackId = path.basename(file.filename);
+    let storedName = file.filename;
+    let storedSize = file.size;
+    if (/\.(wav|flac|aiff)$/i.test(storedName)) {
+      if (activeEncodes >= 2) {
+        await fs.promises.unlink(file.path).catch(() => {});
+        res.status(503).json({ error: 'Audio conversion is busy. Please try again shortly.' });
+        return;
+      }
+      const outputPath = file.path + '.opus';
+      activeEncodes++;
+      try {
+        await encodeOpus(file.path, outputPath);
+        storedSize = (await fs.promises.stat(outputPath)).size;
+        if (!storedSize) throw new Error('Empty audio output');
+        storedName += '.opus';
+        await fs.promises.unlink(file.path).catch(() => {});
+      } catch {
+        await Promise.all([file.path, outputPath].map(p => fs.promises.unlink(p).catch(() => {})));
+        res.status(422).json({ error: 'Could not convert this audio file. Try a valid MP3 or Opus file.' });
+        return;
+      } finally {
+        activeEncodes--;
+      }
+    }
+
+    const trackId = path.basename(storedName);
     const track: Track = {
       id: trackId,
       title,
@@ -538,8 +613,8 @@ app.post('/api/upload', (req, res) => {
       uploaderName,
       uploaderId,
       uploadedAt: Date.now(),
-      sizeBytes: file.size,
-      mimeType: audioMimeTypes[path.extname(file.filename).toLowerCase()] || 'audio/mpeg',
+      sizeBytes: storedSize,
+      mimeType: audioMimeTypes[path.extname(storedName).toLowerCase()] || 'audio/mpeg',
       isDemo: false,
       isQueued: true,
       isPlaylistTrack: false,

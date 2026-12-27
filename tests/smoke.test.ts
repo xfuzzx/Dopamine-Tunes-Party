@@ -9,6 +9,24 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
 
+function silentWav(): Buffer {
+  const samples = 44100;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(44100, 24);
+  wav.writeUInt32LE(88200, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(samples * 2, 40);
+  return wav;
+}
+
 async function freePort(): Promise<number> {
   const server = createServer();
   server.listen(0, '127.0.0.1');
@@ -65,6 +83,7 @@ test('room sessions, permissions, playback sync and audio ranges', { timeout: 60
     assert(demos.tracks.length > 0);
     const audio = await fetch(`${base}/api/audio/${demos.tracks[0].id}`, { headers: { Range: 'bytes=0-43' } });
     assert.equal(audio.status, 206);
+    assert.equal(audio.headers.get('content-type'), 'audio/ogg');
     assert.equal((await audio.arrayBuffer()).byteLength, 44);
     assert.equal((await fetch(`${base}/api/audio/${demos.tracks[0].id}`, { headers: { Range: 'bytes=999999999-' } })).status, 416);
     assert.equal((await fetch(`${base}/api/upload`, { method: 'POST' })).status, 401);
@@ -103,14 +122,28 @@ test('room sessions, permissions, playback sync and audio ranges', { timeout: 60
     host.send(JSON.stringify({ type: 'playback:play', positionSec: 2 }));
     assert.equal((await sync).playback.positionSec, 2);
 
+    const hostPeers = waitMessage(host, 'voice:peers');
+    host.send(JSON.stringify({ type: 'voice:join' }));
+    assert.equal((await hostPeers).peers.length, 0);
+    const guestPeers = waitMessage(guest, 'voice:peers');
+    const joined = waitMessage(host, 'voice:peer_joined');
+    guest.send(JSON.stringify({ type: 'voice:join' }));
+    assert.equal((await guestPeers).peers[0].id, 'host-test');
+    assert.equal((await joined).peer.id, 'guest-test');
+    const signal = waitMessage(guest, 'voice:signal');
+    host.send(JSON.stringify({ type: 'voice:signal', to: 'guest-test', signal: { type: 'offer', sdp: 'test' } }));
+    assert.equal((await signal).from, 'host-test');
+
     const form = new FormData();
-    form.append('audio', new Blob(['RIFF'], { type: 'audio/wav' }), 'sample.wav');
+    form.append('audio', new Blob([new Uint8Array(silentWav())], { type: 'audio/wav' }), 'sample.wav');
     form.append('roomCode', roomCode);
     form.append('autoQueue', 'true');
     const upload = await fetch(`${base}/api/upload`, { method: 'POST', headers: { 'X-Party-Session': hostSecret }, body: form });
     assert.equal(upload.status, 200);
-    const result = await upload.json() as { track: { uploaderId: string; url: string } };
+    const result = await upload.json() as { track: { uploaderId: string; url: string; mimeType: string; sizeBytes: number } };
     assert.equal(result.track.uploaderId, 'host-test');
+    assert.equal(result.track.mimeType, 'audio/ogg');
+    assert(result.track.sizeBytes < silentWav().length);
     assert.equal((await fetch(`${base}${result.track.url}`)).status, 200);
     const permissions = waitMessage(guest, 'room:permissions');
     host.send(JSON.stringify({ type: 'host:set_upload_access', targetUserId: 'guest-test', allowed: false }));
