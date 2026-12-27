@@ -127,7 +127,7 @@ export interface RoomState {
 }
 
 export type WSClientMessage =
-  | { type: 'join'; roomCode: string; user: { id: string; name: string; avatarColor: string; accessTier?: RoomAccessTier } }
+  | { type: 'join'; roomCode: string; sessionSecret: string; user: { id: string; name: string; avatarColor: string; accessTier?: RoomAccessTier } }
   | { type: 'leave' }
   | { type: 'user:update_name'; name: string }
   | { type: 'playback:play'; positionSec: number }

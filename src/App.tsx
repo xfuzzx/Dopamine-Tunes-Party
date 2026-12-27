@@ -127,7 +127,8 @@ export default function App() {
 
   // User Profile with weird abstract audio defaults
   const [currentUser, setCurrentUser] = useState<RoomUser>(() => {
-    const savedId = localStorage.getItem('dopamine_user_id') || 'usr-' + Math.random().toString(36).slice(2, 8);
+    const savedId = localStorage.getItem('dopamine_user_id') || 'usr-' +
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     const savedName = localStorage.getItem('dopamine_user_name') || generateAbstractAudioUsername();
     const savedColor = localStorage.getItem('dopamine_avatar_color') || AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
     const savedTierRaw = localStorage.getItem('dopamine_access_tier');
@@ -490,13 +491,11 @@ export default function App() {
   }, []);
 
   // Upload & Queue Handlers
-  const handleTrackUploaded = useCallback((track: Track, autoQueue: boolean) => {
-    if (!autoQueue) {
-      wsServiceRef.current?.send({
-        type: 'queue:add',
-        track,
-      });
-    }
+  const handleQueueTrack = useCallback((track: Track) => {
+    wsServiceRef.current?.send({
+      type: 'queue:add',
+      track,
+    });
   }, []);
 
   const handlePlayTrackNow = useCallback((track: Track) => {
@@ -907,7 +906,7 @@ export default function App() {
               onRequestPing={handleRequestPing}
               roomCode={roomCode}
               userName={currentUser.name}
-              onTrackUploaded={handleTrackUploaded}
+              onQueueTrack={handleQueueTrack}
               onPlayTrackNow={handlePlayTrackNow}
               onQueuePlaylist={handleQueuePlaylist}
               onSuggestTrack={handleSuggestUploadedTrack}

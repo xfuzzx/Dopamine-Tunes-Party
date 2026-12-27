@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Upload, Music, Check, AlertCircle, Plus, Disc, Sparkles } from 'lucide-react';
 import { Track } from '../types/index.ts';
+import { getSessionSecret } from '../services/session.ts';
 
 interface AudioUploaderProps {
   roomCode: string;
@@ -87,7 +88,8 @@ export const AudioUploader: React.FC<AudioUploaderProps> = ({
     formData.append('artist', artist.trim() || userName || 'Local Artist');
     formData.append('duration', duration.toString());
     formData.append('uploaderName', userName || 'Listener');
-    formData.append('roomCode', autoQueue ? roomCode : '');
+    formData.append('roomCode', roomCode);
+    formData.append('autoQueue', String(autoQueue));
 
     try {
       // Emulate upload progress
@@ -97,6 +99,7 @@ export const AudioUploader: React.FC<AudioUploaderProps> = ({
 
       const res = await fetch('/api/upload', {
         method: 'POST',
+        headers: { 'X-Party-Session': getSessionSecret() },
         body: formData,
       });
 

@@ -6,11 +6,14 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import multer from 'multer';
 import { Readable } from 'stream';
+import { randomUUID } from 'crypto';
 import { RoomState, Track, SongSuggestion, ChatMessage, WSClientMessage, WSServerMessage, VoicePeer, PlaylistSearchResult, RoomUser } from './src/types/index.ts';
 
 const roomVoicePeers = new Map<string, Map<string, VoicePeer>>();
 const hostDisconnectTimers = new Map<string, NodeJS.Timeout>();
 const roomUploadRevokedMap = new Map<string, Set<string>>();
+// Credentials stay private to the server and are never included in room state.
+const roomSessions = new Map<string, Map<string, string>>();
 
 function getUploadRevokedSet(roomCode: string): Set<string> {
   const key = roomCode.toUpperCase();
@@ -116,12 +119,16 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const server = http.createServer(app);
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json());
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
 
 // Audio upload directories
-const UPLOADS_DIR = path.resolve(__dirname, 'uploads');
+const UPLOADS_DIR = process.env.UPLOADS_DIR ? path.resolve(process.env.UPLOADS_DIR) : path.resolve(__dirname, 'uploads');
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
@@ -132,20 +139,24 @@ const storage = multer.diskStorage({
     cb(null, UPLOADS_DIR);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.mp3';
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    cb(null, `track-${uniqueSuffix}${ext}`);
+    const ext = path.extname(file.originalname).toLowerCase();
+    cb(null, `track-${randomUUID()}${ext}`);
   },
 });
 
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024; // 500MB per song
+const audioMimeTypes: Record<string, string> = {
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
+  '.opus': 'audio/opus', '.wma': 'audio/x-ms-wma', '.aiff': 'audio/aiff',
+};
 
 const upload = multer({
   storage,
   limits: { fileSize: MAX_UPLOAD_BYTES },
   fileFilter: (_req, file, cb) => {
     // Allow audio mime types or common audio file extensions (supports mobile file folder MIME quirks)
-    if (file.mimetype.startsWith('audio/') || /\.(mp3|wav|ogg|flac|m4a|aac|opus|wma|aiff)$/i.test(file.originalname)) {
+    if (/\.(mp3|wav|ogg|flac|m4a|aac|opus|wma|aiff)$/i.test(file.originalname)) {
       cb(null, true);
     } else {
       cb(new Error('Only audio files (MP3, WAV, FLAC, OGG, M4A, AAC, OPUS) are allowed!'));
@@ -374,17 +385,24 @@ getOrCreateRoom('NEON-808');
 // Audio Streaming Endpoint with full HTTP Range request support
 app.get('/api/audio/:id', (req, res) => {
   const trackId = req.params.id;
+  if (!/^[a-zA-Z0-9._-]+$/.test(trackId) || trackId === '.' || trackId === '..') {
+    res.status(400).json({ error: 'Invalid audio ID' });
+    return;
+  }
 
   // 1. Check if it's a demo track buffer
-  if (demoTrackFiles[trackId]) {
+  if (Object.hasOwn(demoTrackFiles, trackId)) {
     const buffer = demoTrackFiles[trackId];
     const totalSize = buffer.length;
     const range = req.headers.range;
 
     if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : totalSize - 1;
+      const bounds = parseByteRange(range, totalSize);
+      if (!bounds) {
+        res.status(416).set('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const { start, end } = bounds;
       const chunkSize = end - start + 1;
 
       res.writeHead(206, {
@@ -418,12 +436,21 @@ app.get('/api/audio/:id', (req, res) => {
       res.status(404).json({ error: 'Audio track not found' });
       return;
     }
-    serveFileWithRanges(path.join(UPLOADS_DIR, matched), trackMeta?.mimeType || 'audio/mpeg', req, res);
+    serveFileWithRanges(path.join(UPLOADS_DIR, matched), audioMimeTypes[path.extname(matched).toLowerCase()] || 'audio/mpeg', req, res);
     return;
   }
 
-  serveFileWithRanges(filePath, trackMeta?.mimeType || 'audio/mpeg', req, res);
+  serveFileWithRanges(filePath, audioMimeTypes[path.extname(trackId).toLowerCase()] || 'audio/mpeg', req, res);
 });
+
+function parseByteRange(range: string, size: number): { start: number; end: number } | null {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (!match || (!match[1] && !match[2]) || size <= 0) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start <= end && start < size
+    ? { start, end } : null;
+}
 
 function serveFileWithRanges(filePath: string, contentType: string, req: express.Request, res: express.Response) {
   const stat = fs.statSync(filePath);
@@ -431,9 +458,12 @@ function serveFileWithRanges(filePath: string, contentType: string, req: express
   const range = req.headers.range;
 
   if (range) {
-    const parts = range.replace(/bytes=/, '').split('-');
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+    const bounds = parseByteRange(range, fileSize);
+    if (!bounds) {
+      res.status(416).set('Content-Range', `bytes */${fileSize}`).end();
+      return;
+    }
+    const { start, end } = bounds;
     const chunkSize = end - start + 1;
 
     const fileStream = fs.createReadStream(filePath, { start, end });
@@ -456,6 +486,11 @@ function serveFileWithRanges(filePath: string, contentType: string, req: express
 
 // Upload Audio Route (supports up to 500MB per song)
 app.post('/api/upload', (req, res) => {
+  const secret = req.get('X-Party-Session');
+  if (!secret || !Array.from(clients.values()).some(c => c.sessionSecret === secret && c.ws.readyState === WebSocket.OPEN)) {
+    res.status(401).json({ error: 'Join a room before uploading.' });
+    return;
+  }
   upload.single('audio')(req, res, (uploadErr: any) => {
     if (uploadErr) {
       if (uploadErr.code === 'LIMIT_FILE_SIZE') {
@@ -472,17 +507,19 @@ app.post('/api/upload', (req, res) => {
         return;
       }
 
-    const file = req.file;
-    const title = (req.body.title as string) || file.originalname.replace(/\.[^/.]+$/, '');
-    const artist = (req.body.artist as string) || 'Local Uploader';
-    const duration = parseFloat(req.body.duration as string) || 180;
-    const uploaderName = (req.body.uploaderName as string) || 'Listener';
-    const uploaderId = (req.body.uploaderId as string) || '';
-    const roomCode = (req.body.roomCode as string) || '';
-
-    if (roomCode) {
+      const file = req.file;
+      const field = (name: string, fallback = '') => typeof req.body[name] === 'string' ? req.body[name].slice(0, 256) : fallback;
+      const title = field('title') || file.originalname.replace(/\.[^/.]+$/, '');
+      const artist = field('artist') || 'Local Uploader';
+      const parsedDuration = Number(field('duration'));
+      const duration = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 180;
+      const roomCode = field('roomCode');
       const targetRoom = rooms.get(roomCode.trim().toUpperCase());
-      if (targetRoom && targetRoom.hostId !== 'system' && !canUserUpload(targetRoom, uploaderId)) {
+      const uploader = Array.from(clients.values()).find(c =>
+        c.sessionSecret === secret && c.roomCode === targetRoom?.code && c.ws.readyState === WebSocket.OPEN);
+      const uploaderId = uploader?.userId || '';
+      const uploaderName = uploader?.userName || 'Listener';
+      if (!targetRoom || !uploaderId || !canUserUpload(targetRoom, uploaderId)) {
         // Delete rejected temp file
         fs.unlink(file.path, () => {});
         res.status(403).json({
@@ -490,7 +527,6 @@ app.post('/api/upload', (req, res) => {
         });
         return;
       }
-    }
 
     const trackId = path.basename(file.filename);
     const track: Track = {
@@ -503,7 +539,7 @@ app.post('/api/upload', (req, res) => {
       uploaderId,
       uploadedAt: Date.now(),
       sizeBytes: file.size,
-      mimeType: file.mimetype,
+      mimeType: audioMimeTypes[path.extname(file.filename).toLowerCase()] || 'audio/mpeg',
       isDemo: false,
       isQueued: true,
       isPlaylistTrack: false,
@@ -512,7 +548,7 @@ app.post('/api/upload', (req, res) => {
     uploadedTracksMeta.set(trackId, track);
 
     // If uploaded from within a room, optionally auto-add to room queue & broadcast
-    if (roomCode) {
+    if (roomCode && req.body.autoQueue === 'true') {
       const room = rooms.get(roomCode.trim().toUpperCase());
       if (room) {
         room.queue.push(track);
@@ -1146,7 +1182,16 @@ app.get('/api/music/playlist', async (req, res) => {
 
 // ================= WEBSOCKET REAL-TIME SERVER =================
 
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({
+  server, path: '/ws', maxPayload: 256 * 1024,
+  verifyClient: ({ origin, req }: { origin: string; req: http.IncomingMessage }) => {
+    if (!origin) return true;
+    try {
+      const url = new URL(origin);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && url.host === req.headers.host;
+    } catch { return false; }
+  },
+});
 
 interface ClientConnection {
   ws: WebSocket;
@@ -1154,6 +1199,7 @@ interface ClientConnection {
   userId: string | null;
   userName: string | null;
   avatarColor: string | null;
+  sessionSecret: string | null;
 }
 
 const clients = new Map<WebSocket, ClientConnection>();
@@ -1176,18 +1222,45 @@ wss.on('connection', (ws) => {
     userId: null,
     userName: null,
     avatarColor: null,
+    sessionSecret: null,
   };
   clients.set(ws, client);
 
   ws.on('message', (raw) => {
     try {
       const msg = JSON.parse(raw.toString()) as WSClientMessage;
+      if (!msg || typeof msg.type !== 'string') return;
+      if ('positionSec' in msg && (!Number.isFinite(msg.positionSec) || msg.positionSec < 0)) return;
+      if (msg.type === 'chat:send' && (typeof msg.text !== 'string' || !msg.text.trim() || msg.text.length > 2000)) return;
 
       switch (msg.type) {
         case 'join': {
+          if (client.roomCode || typeof msg.roomCode !== 'string' || !/^[A-Za-z0-9-]{1,48}$/.test(msg.roomCode) ||
+              !msg.user || typeof msg.user.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(msg.user.id) ||
+              typeof msg.user.name !== 'string' || typeof msg.user.avatarColor !== 'string' ||
+              typeof msg.sessionSecret !== 'string' || !/^[a-f0-9]{64}$/.test(msg.sessionSecret)) {
+            ws.close(1008, 'Invalid join');
+            return;
+          }
+          const roomKey = msg.roomCode.toUpperCase();
+          let sessions = roomSessions.get(roomKey);
+          if (!sessions) {
+            sessions = new Map();
+            roomSessions.set(roomKey, sessions);
+          }
+          const existingSecret = sessions.get(msg.user.id);
+          if (existingSecret && existingSecret !== msg.sessionSecret) {
+            ws.close(1008, 'User identity already in use');
+            return;
+          }
+          sessions.set(msg.user.id, msg.sessionSecret);
+          for (const other of clients.values()) {
+            if (other !== client && other.roomCode === roomKey && other.userId === msg.user.id) other.ws.close(4001, 'Reconnected');
+          }
           const room = getOrCreateRoom(msg.roomCode);
           client.roomCode = room.code;
           client.userId = msg.user.id;
+          client.sessionSecret = msg.sessionSecret;
           client.userName = msg.user.name;
           client.avatarColor = msg.user.avatarColor;
 
@@ -1205,8 +1278,7 @@ wss.on('connection', (ws) => {
 
           const existingUserIdx = room.users.findIndex(u => u.id === msg.user.id);
           const isHost = room.hostId === msg.user.id;
-          const requestedTier: 'partial' | 'full' = msg.user.accessTier === 'full' ? 'full' : 'partial';
-          const assignedTier: 'partial' | 'full' = isHost ? 'full' : requestedTier;
+          const assignedTier: 'partial' | 'full' = isHost ? 'full' : 'partial';
           const isUploadAllowed = isHost || !getUploadRevokedSet(room.code).has(msg.user.id);
           const roomUser: RoomUser = {
             id: msg.user.id,
@@ -2459,6 +2531,8 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    clients.delete(ws);
+    if (Array.from(clients.values()).some(other => other.roomCode === client.roomCode && other.userId === client.userId && client.userId)) return;
     if (client.roomCode && client.userId) {
       // Clean up voice peers if connected
       const peersMap = roomVoicePeers.get(client.roomCode);

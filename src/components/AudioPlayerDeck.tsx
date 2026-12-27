@@ -5,6 +5,7 @@ import { VisualizerEngine } from '../utils/audioVisualizer.ts';
 import { loadYouTubeIframeAPI, YTPlayerInstance } from '../utils/youtubePlayer.ts';
 import { MusicSearchPanel } from './MusicSearchPanel.tsx';
 import { MusicPartyIcon } from './MusicPartyIcon.tsx';
+import { getSessionSecret } from '../services/session.ts';
 
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024; // 500MB per song
 
@@ -30,7 +31,7 @@ interface AudioPlayerDeckProps {
   onRequestPing?: () => void;
   roomCode: string;
   userName: string;
-  onTrackUploaded: (track: Track, autoQueue: boolean) => void;
+  onQueueTrack: (track: Track) => void;
   onPlayTrackNow: (track: Track) => void;
   onQueuePlaylist: (tracks: Track[], playFirst: boolean, playlistTitle: string) => void;
   onSuggestTrack: (track: Track) => void;
@@ -59,7 +60,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
   onRequestPing,
   roomCode,
   userName,
-  onTrackUploaded,
+  onQueueTrack,
   onPlayTrackNow,
   onQueuePlaylist,
   onSuggestTrack,
@@ -1071,10 +1072,12 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
     formData.append('duration', uploadDuration.toString());
     formData.append('uploaderName', userName || 'Listener');
     formData.append('uploaderId', userId);
-    formData.append('roomCode', autoQueue ? roomCode : '');
+    formData.append('roomCode', roomCode);
+    formData.append('autoQueue', String(autoQueue));
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/upload', true);
+    xhr.setRequestHeader('X-Party-Session', getSessionSecret());
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {
@@ -1095,7 +1098,6 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
             text: `"${data.track.title}" uploaded ${autoQueue ? '& added to room stream!' : 'successfully!'}`,
           });
           setUploadedSessionTracks((prev) => [data.track, ...prev]);
-          onTrackUploaded(data.track, autoQueue);
 
           setSelectedFile(null);
           setUploadTitle('');
@@ -1734,7 +1736,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
               canUpload={canUpload}
               userName={userName}
               onPlayTrackNow={onPlayTrackNow}
-              onQueueTrack={(tr) => onTrackUploaded(tr, false)}
+              onQueueTrack={onQueueTrack}
               onQueuePlaylist={onQueuePlaylist}
               onSuggestTrack={onSuggestTrack}
             />
@@ -1884,7 +1886,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => onTrackUploaded(tr, true)}
+                          onClick={() => onQueueTrack(tr)}
                           className="px-2 py-0.5 bg-[#00ff66]/15 hover:bg-[#00ff66]/30 border border-[#00ff66]/50 text-[#00ff66] rounded text-[10px] whitespace-nowrap transition-colors"
                           title="Queue into room playlist"
                         >

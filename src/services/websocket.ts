@@ -1,3 +1,4 @@
+import { getSessionSecret } from './session.ts';
 import {
   WSClientMessage,
   WSServerMessage,
@@ -87,6 +88,7 @@ export class WebSocketService {
         this.send({
           type: 'join',
           roomCode: this.roomCode,
+          sessionSecret: getSessionSecret(),
           user: this.user,
         });
 
@@ -107,9 +109,21 @@ export class WebSocketService {
         }
       };
 
-      this.ws.onclose = () => {
+      const connection = this.ws;
+      this.ws.onclose = (event) => {
+        if (this.ws !== connection) return;
         this.callbacks.onConnectionChange?.(false);
         clearInterval(this.pingInterval);
+        if (event.code === 4001) {
+          this.isExplicitlyClosed = true;
+          this.callbacks.onError?.('This party session was opened in another tab.');
+          return;
+        }
+        if (event.code === 1008) {
+          this.isExplicitlyClosed = true;
+          this.callbacks.onError?.('Unable to verify this session. Clear the saved party identity and rejoin.');
+          return;
+        }
         if (!this.isExplicitlyClosed) {
           clearTimeout(this.reconnectTimer);
           this.reconnectTimer = setTimeout(() => {
