@@ -1,0 +1,8 @@
+{
+  "name": "Dopamine tunes Party",
+  "description": "Upload your own music, stream synchronously with friends, voice call across iOS/Android/PC/Mac, with room invite codes, song suggestions, and gritty electric neon green styling.App made by Yuri.I with passion for music <3",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

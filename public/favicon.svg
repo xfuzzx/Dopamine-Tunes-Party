@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="mpBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1116" />
+      <stop offset="100%" stop-color="#050709" />
+    </linearGradient>
+    <linearGradient id="mpNeon" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#33ff85" />
+      <stop offset="55%" stop-color="#00ff66" />
+      <stop offset="100%" stop-color="#00e5ff" />
+    </linearGradient>
+    <linearGradient id="mpAccent" x1="20" y1="22" x2="46" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="35%" stop-color="#00ff66" />
+      <stop offset="100%" stop-color="#00e5ff" />
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Dark Chassis -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#mpBg)" stroke="url(#mpNeon)" stroke-width="3.2" />
+
+  <!-- Ambient Neon Pulse Core -->
+  <circle cx="32" cy="34" r="21" fill="#00ff66" fill-opacity="0.09" />
+
+  <!-- Stereo Party Headphone Arch -->
+  <path d="M14 34C14 20.5 22 12.5 32 12.5C42 12.5 50 20.5 50 34" stroke="url(#mpNeon)" stroke-width="4.2" stroke-linecap="round" />
+
+  <!-- Headphone Ear Cushions -->
+  <rect x="8.5" y="28.5" width="8" height="14.5" rx="4" fill="#00ff66" stroke="#050709" stroke-width="1.5" />
+  <rect x="47.5" y="28.5" width="8" height="14.5" rx="4" fill="#00e5ff" stroke="#050709" stroke-width="1.5" />
+
+  <!-- Center Beamed Music Party Note -->
+  <path d="M27.5 39.5V24.5L40 21.5V36.5" stroke="url(#mpAccent)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="24.5" cy="40" r="4" fill="#00ff66" />
+  <circle cx="37" cy="37" r="4" fill="#00e5ff" />
+
+  <!-- Live Party Sound Wave Bars -->
+  <rect x="19" y="47" width="3.5" height="6" rx="1.75" fill="#00ff66" fill-opacity="0.85" />
+  <rect x="24.5" y="44.5" width="3.5" height="9" rx="1.75" fill="#00ff66" />
+  <rect x="30.25" y="42.5" width="3.5" height="11" rx="1.75" fill="#33ff85" />
+  <rect x="36" y="44.5" width="3.5" height="9" rx="1.75" fill="#00e5ff" />
+  <rect x="41.5" y="47" width="3.5" height="6" rx="1.75" fill="#00e5ff" fill-opacity="0.85" />
+
+  <!-- Party Energy Sparks -->
+  <path d="M16.5 11.5L18 15L21.5 16.5L18 18L16.5 21.5L15 18L11.5 16.5L15 15L16.5 11.5Z" fill="#00ff66" />
+  <circle cx="48.5" cy="14" r="2.3" fill="#00e5ff" />
+</svg>
