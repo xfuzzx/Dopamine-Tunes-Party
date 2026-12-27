@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { PartyLoginPage, RecentParty } from './components/PartyLoginPage.tsx';
 import { TopNav } from './components/TopNav.tsx';
+import { ProjectLinks } from './components/ProjectLinks.tsx';
 import { VoiceCallBar } from './components/VoiceCallBar.tsx';
 import { AudioPlayerDeck } from './components/AudioPlayerDeck.tsx';
 import { QueueAndSuggestions } from './components/QueueAndSuggestions.tsx';
@@ -980,6 +981,7 @@ export default function App() {
             <span className="text-slate-500 mr-1.5">INVITE CODE:</span>
             <span className="text-[#00ff66] font-bold">{roomCode}</span>
           </div>
+          <ProjectLinks />
         </div>
       </footer>
 

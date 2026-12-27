@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { ProjectLinks } from './ProjectLinks.tsx';
 import {
   ArrowRight,
   Copy,
@@ -554,6 +555,11 @@ export const PartyLoginPage: React.FC<PartyLoginPageProps> = ({
           </section>
         </div>
       </main>
+      <footer className="border-t border-white/[0.07] bg-[#060709]/95 px-6 py-4">
+        <div className="max-w-5xl mx-auto">
+          <ProjectLinks />
+        </div>
+      </footer>
     </div>
   );
 };
