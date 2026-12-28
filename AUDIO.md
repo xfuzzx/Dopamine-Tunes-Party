@@ -1,6 +1,6 @@
 # Audio bandwidth
 
-Built-in demos and new WAV, FLAC and AIFF uploads are encoded as stereo
+New WAV, FLAC and AIFF uploads are encoded as stereo
 Ogg Opus at 48 kHz, with a 160 kbps variable bitrate. Existing MP3, AAC,
 M4A, Ogg and Opus uploads are served unchanged to avoid a second lossy
 encoding. Previously stored WAV files are unchanged.
@@ -15,7 +15,8 @@ The server uses the bundled FFmpeg binary by default. For public hosting,
 prefer a maintained, patched FFmpeg installation with libopus support and
 set FFMPEG_PATH to its executable. Uploaded lossless files are replaced
 with their encoded copies after successful conversion. Conversion errors
-are reported to the uploader. Demo encoding failures fall back to WAV.
+are reported to the uploader. Rooms start without sample songs. YouTube
+uses its embedded player and is not converted or downloaded.
 
 Audio playback requires a browser with Ogg Opus support. Test the browsers
 used by your group before deployment. Hosting disk and bandwidth limits

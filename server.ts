@@ -199,162 +199,8 @@ const upload = multer({
   },
 });
 
-// Helper: Generate simple, high-energy synthetic PCM WAV buffers for built-in demo tracks
-function generateSynthWav(durationSec: number, bpm: number, style: 'cyber' | 'acid' | 'darkwave'): Buffer {
-  const sampleRate = 44100;
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const totalSamples = Math.floor(sampleRate * durationSec);
-  const dataSize = totalSamples * numChannels * (bitsPerSample / 8);
-  const buffer = Buffer.alloc(44 + dataSize);
-
-  // WAV Header
-  buffer.write('RIFF', 0);
-  buffer.writeUInt32LE(36 + dataSize, 4);
-  buffer.write('WAVE', 8);
-  buffer.write('fmt ', 12);
-  buffer.writeUInt32LE(16, 16); // subchunk1size (16 for PCM)
-  buffer.writeUInt16LE(1, 20); // audioFormat 1 (PCM)
-  buffer.writeUInt16LE(numChannels, 22);
-  buffer.writeUInt32LE(sampleRate, 24);
-  buffer.writeUInt32LE(sampleRate * numChannels * (bitsPerSample / 8), 28); // byteRate
-  buffer.writeUInt16LE(numChannels * (bitsPerSample / 8), 32); // blockAlign
-  buffer.writeUInt16LE(bitsPerSample, 34);
-  buffer.write('data', 36);
-  buffer.writeUInt32LE(dataSize, 40);
-
-  // Synthesize musical audio
-  const beatSec = 60 / bpm;
-  let offset = 44;
-
-  for (let i = 0; i < totalSamples; i++) {
-    const t = i / sampleRate;
-    const beatPos = (t % beatSec) / beatSec;
-    const barPos = (t % (beatSec * 4)) / (beatSec * 4);
-    const measureIndex = Math.floor(t / beatSec);
-
-    let sample = 0;
-
-    // Kick drum on every beat
-    const kickEnv = Math.max(0, 1 - beatPos * 4);
-    const kickFreq = 150 * Math.max(0.1, 1 - beatPos * 3);
-    const kick = Math.sin(2 * Math.PI * kickFreq * t) * kickEnv * 0.45;
-
-    // Hi-hat on offbeats
-    const hatEnv = Math.max(0, 1 - ((beatPos + 0.5) % 1) * 8);
-    const hat = (Math.random() * 2 - 1) * hatEnv * 0.15;
-
-    if (style === 'cyber') {
-      // 80s Cyberpunk Bass arpeggio
-      const notes = [55, 65.41, 73.42, 82.41, 55, 73.42, 98.0, 110.0]; // A1, C2, D2, E2...
-      const note = notes[Math.floor(t * 8) % notes.length];
-      const bassEnv = Math.max(0, 1 - (t * 8 % 1) * 1.5);
-      const saw = ((2 * (t * note % 1)) - 1) * bassEnv * 0.3;
-
-      // Lead melodic pulse
-      const leadNotes = [220, 261.63, 329.63, 392, 440, 523.25];
-      const leadNote = leadNotes[Math.floor(t * 4 + barPos * 2) % leadNotes.length];
-      const lead = Math.sin(2 * Math.PI * leadNote * t) * 0.15 * (1 + Math.sin(2 * Math.PI * 4 * t) * 0.2);
-
-      sample = kick + hat + saw + lead;
-    } else if (style === 'acid') {
-      // Acid 303 Resonance pattern
-      const acidNotes = [65.4, 65.4, 130.8, 77.78, 65.4, 98.0, 116.54, 87.31];
-      const note = acidNotes[Math.floor(t * 8) % acidNotes.length];
-      const cutoff = 400 + 1200 * (1 - (t * 8 % 1));
-      const rawSaw = ((2 * (t * note % 1)) - 1);
-      // Resonance resonance buzz
-      const res = Math.sin(2 * Math.PI * cutoff * (t * 8 % 1) * 0.005) * 0.2;
-      const acidBass = (rawSaw + res) * Math.max(0, 1 - (t * 8 % 1) * 1.2) * 0.35;
-
-      sample = kick + hat + acidBass;
-    } else {
-      // Darkwave Syndicate
-      const darkNotes = [58.27, 58.27, 87.31, 65.41, 77.78];
-      const note = darkNotes[Math.floor(t * 4) % darkNotes.length];
-      const bass = Math.sin(2 * Math.PI * note * t) * 0.4;
-      const noiseSnare = (measureIndex % 2 === 1 && beatPos < 0.25) ? (Math.random() * 2 - 1) * (1 - beatPos * 4) * 0.25 : 0;
-      const pad = Math.sin(2 * Math.PI * 174.61 * t) * 0.1 + Math.sin(2 * Math.PI * 261.63 * t) * 0.08;
-
-      sample = kick + hat + bass + noiseSnare + pad;
-    }
-
-    // Soft clip limiter
-    const clamped = Math.max(-1, Math.min(1, sample));
-    const intSample = Math.floor(clamped * 32767);
-    buffer.writeInt16LE(intSample, offset);
-    offset += 2;
-  }
-
-  return buffer;
-}
-
-// Generate demo tracks on startup and save to uploads/
-const demoTracksList: Track[] = [
-  {
-    id: 'demo-1-neon-overdrive',
-    title: 'Neon Overdrive (128 BPM)',
-    artist: 'Cyber Syndicate',
-    duration: 32,
-    url: '/api/audio/demo-1-neon-overdrive',
-    uploaderName: 'NEONSYNC_HQ',
-    uploadedAt: Date.now(),
-    isDemo: true,
-    isPlaylistTrack: true,
-    isQueued: false,
-  },
-  {
-    id: 'demo-2-acid-underground',
-    title: 'Acid Underground 303 (135 BPM)',
-    artist: 'Resonance 01',
-    duration: 30,
-    url: '/api/audio/demo-2-acid-underground',
-    uploaderName: 'NEONSYNC_HQ',
-    uploadedAt: Date.now(),
-    isDemo: true,
-    isPlaylistTrack: true,
-    isQueued: false,
-  },
-  {
-    id: 'demo-3-darkwave-district',
-    title: 'Darkwave District (115 BPM)',
-    artist: 'Hex Protocol',
-    duration: 34,
-    url: '/api/audio/demo-3-darkwave-district',
-    uploaderName: 'NEONSYNC_HQ',
-    uploadedAt: Date.now(),
-    isDemo: true,
-    isPlaylistTrack: true,
-    isQueued: false,
-  },
-];
-
-const demoTrackFiles: Record<string, Buffer> = {
-  'demo-1-neon-overdrive': generateSynthWav(32, 128, 'cyber'),
-  'demo-2-acid-underground': generateSynthWav(30, 135, 'acid'),
-  'demo-3-darkwave-district': generateSynthWav(34, 115, 'darkwave'),
-};
-const demoOpusCache = new Map<string, Promise<{ buffer: Buffer; mime: string }>>();
-
-function getDemoAudio(id: string): Promise<{ buffer: Buffer; mime: string }> {
-  let audio = demoOpusCache.get(id);
-  if (!audio) {
-    audio = encodeOpus(demoTrackFiles[id])
-      .then(buffer => ({ buffer, mime: 'audio/ogg' }))
-      .catch(() => {
-        console.warn('Demo audio compression unavailable; serving WAV.');
-        return { buffer: demoTrackFiles[id], mime: 'audio/wav' };
-      });
-    demoOpusCache.set(id, audio);
-  }
-  return audio;
-}
-
-// In-Memory Track registry for uploaded tracks metadata
+// Uploaded tracks are registered as they are added. New rooms start empty.
 const uploadedTracksMeta = new Map<string, Track>();
-
-// Prepopulate with demo tracks
-demoTracksList.forEach(t => uploadedTracksMeta.set(t.id, t));
 
 // Rooms State
 const rooms = new Map<string, RoomState>();
@@ -363,16 +209,6 @@ function getOrCreateRoom(code: string, hostName = 'Host DJ'): RoomState {
   const normalizedCode = code.trim().toUpperCase();
   let room = rooms.get(normalizedCode);
   if (!room) {
-    let hash = 0;
-    for (let i = 0; i < normalizedCode.length; i++) {
-      hash = (hash * 31 + normalizedCode.charCodeAt(i)) >>> 0;
-    }
-    const defaultTrack: Track = {
-      ...demoTracksList[hash % demoTracksList.length],
-      isPlaylistTrack: true,
-      isQueued: false,
-    };
-
     room = {
       code: normalizedCode,
       name: `SESSION [${normalizedCode}]`,
@@ -382,39 +218,20 @@ function getOrCreateRoom(code: string, hostName = 'Host DJ'): RoomState {
       uploadRequests: [],
       users: [],
       playback: {
-        currentTrackId: defaultTrack.id,
+        currentTrackId: null,
         isPlaying: false,
         positionSec: 0,
         lastUpdated: Date.now(),
         playbackRate: 1.0,
       },
-      queue: [defaultTrack],
-      suggestions: [
-        {
-          id: 'sug-1',
-          title: 'Electric Dystopia',
-          artist: 'Subverter',
-          note: 'Heavy drop at 0:45, perfect for the room vibe',
-          suggestedBy: { id: 'bot-1', name: 'CyberResident' },
-          votes: ['bot-1', 'bot-2'],
-          createdAt: Date.now() - 360000,
-        },
-        {
-          id: 'sug-2',
-          title: 'Vektor Pulse',
-          artist: 'Kavinsky Clone',
-          note: 'Great 80s analog synth arps',
-          suggestedBy: { id: 'bot-2', name: 'BassGlitcher' },
-          votes: ['bot-2'],
-          createdAt: Date.now() - 120000,
-        },
-      ],
+      queue: [],
+      suggestions: [],
       messages: [
         {
           id: 'msg-init',
           senderId: 'system',
           senderName: 'SYSTEM',
-          text: `Room ${normalizedCode} initialized with default track "${defaultTrack.title}".`,
+          text: `Room ${normalizedCode} is ready. Add a track to start.`,
           timestamp: Date.now(),
           type: 'system',
         },
@@ -440,42 +257,7 @@ app.get('/api/audio/:id', async (req, res) => {
     return;
   }
 
-  // 1. Check if it's a demo track buffer
-  if (Object.hasOwn(demoTrackFiles, trackId)) {
-    const { buffer, mime } = await getDemoAudio(trackId);
-    const totalSize = buffer.length;
-    const range = req.headers.range;
-
-    if (range) {
-      const bounds = parseByteRange(range, totalSize);
-      if (!bounds) {
-        res.status(416).set('Content-Range', `bytes */${totalSize}`).end();
-        return;
-      }
-      const { start, end } = bounds;
-      const chunkSize = end - start + 1;
-
-      res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunkSize,
-        'Content-Type': mime,
-      });
-      res.end(buffer.subarray(start, end + 1));
-      return;
-    }
-
-    res.writeHead(200, {
-      'Content-Length': totalSize,
-      'Content-Type': mime,
-      'Accept-Ranges': 'bytes',
-    });
-    res.end(buffer);
-    return;
-  }
-
-  // 2. Check if it's an uploaded file on disk
-  const trackMeta = uploadedTracksMeta.get(trackId);
+  // Check for an uploaded file on disk
   const filePath = path.join(UPLOADS_DIR, trackId);
 
   if (!fs.existsSync(filePath)) {
@@ -661,9 +443,9 @@ app.post('/api/upload', (req, res) => {
   });
 });
 
-// Demo tracks endpoint
+// Retained for older clients that expect this endpoint.
 app.get('/api/demo-tracks', (_req, res) => {
-  res.json({ tracks: demoTracksList });
+  res.json({ tracks: [] });
 });
 
 // Room Info API
@@ -2293,22 +2075,8 @@ wss.on('connection', (ws) => {
           if (sug.trackId && uploadedTracksMeta.has(sug.trackId)) {
             trackToQueue = uploadedTracksMeta.get(sug.trackId)!;
           } else {
-            // Find in demo tracks or generate synthetic placeholder
-            const foundDemo = demoTracksList.find(d => d.title.toLowerCase().includes(sug.title.toLowerCase()));
-            if (foundDemo) {
-              trackToQueue = foundDemo;
-            } else {
-              // Assign a demo stream
-              trackToQueue = {
-                id: 'promoted-' + sug.id,
-                title: sug.title,
-                artist: sug.artist,
-                duration: 180,
-                url: demoTracksList[0].url,
-                uploaderName: sug.suggestedBy.name,
-                uploadedAt: Date.now(),
-              };
-            }
+            ws.send(JSON.stringify({ type: 'error', message: 'Add the suggested track to the library before promoting it.' }));
+            return;
           }
 
           if (!room.queue.some(t => t.id === trackToQueue.id)) {

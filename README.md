@@ -16,9 +16,9 @@ Create a room, share its code or QR invite, and listen together.
 - Room chat, reactions, song suggestions and voting
 - Browser microphone voice rooms using WebRTC
 - Audio uploads with permission controls and music search for YouTube, Audius and Internet Archive
-- Melting Tapes library integration and built-in demo tracks
+- Melting Tapes library integration and an initially empty room queue
 - Audio visualizers and keyboard playback controls
-- Opus compression for new lossless uploads and demo tracks
+- Opus compression for new lossless uploads
 
 ## Run locally
 

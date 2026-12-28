@@ -80,12 +80,8 @@ test('room sessions, permissions, playback sync and audio ranges', { timeout: 60
     }
     assert(ready, output);
     const demos = await (await fetch(`${base}/api/demo-tracks`)).json() as { tracks: { id: string }[] };
-    assert(demos.tracks.length > 0);
-    const audio = await fetch(`${base}/api/audio/${demos.tracks[0].id}`, { headers: { Range: 'bytes=0-43' } });
-    assert.equal(audio.status, 206);
-    assert.equal(audio.headers.get('content-type'), 'audio/ogg');
-    assert.equal((await audio.arrayBuffer()).byteLength, 44);
-    assert.equal((await fetch(`${base}/api/audio/${demos.tracks[0].id}`, { headers: { Range: 'bytes=999999999-' } })).status, 416);
+    assert.equal(demos.tracks.length, 0);
+    assert.equal((await fetch(`${base}/api/audio/demo-1-neon-overdrive`)).status, 404);
     assert.equal((await fetch(`${base}/api/upload`, { method: 'POST' })).status, 401);
 
     async function connect() {
@@ -100,7 +96,11 @@ test('room sessions, permissions, playback sync and audio ranges', { timeout: 60
     const hostInit = waitMessage(host, 'room:init');
     host.send(JSON.stringify({ type: 'join', roomCode, sessionSecret: hostSecret,
       user: { id: 'host-test', name: 'Host', avatarColor: '#00ff66' } }));
-    assert.equal((await hostInit).state.hostId, 'host-test');
+    const initial = (await hostInit).state;
+    assert.equal(initial.hostId, 'host-test');
+    assert.deepEqual(initial.queue, []);
+    assert.deepEqual(initial.suggestions, []);
+    assert.equal(initial.playback.currentTrackId, null);
 
     const impostor = await connect();
     const rejected = once(impostor, 'close');

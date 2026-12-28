@@ -39,7 +39,7 @@ allows; the WebSocket server relays signaling. No TURN relay is configured.
 
 ## HTTP endpoints
 
-- `GET /api/demo-tracks` lists built-in tracks.
+- `GET /api/demo-tracks` returns an empty list for older clients.
 - `GET /api/audio/:id` serves audio with byte-range support.
 - `POST /api/upload` accepts multipart audio and room metadata with the
   `X-Party-Session` header. The server checks the connected session and room
