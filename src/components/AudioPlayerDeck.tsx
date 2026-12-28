@@ -74,6 +74,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
   const ytLoadedVideoIdRef = useRef<string | null>(null);
   const ytStateRef = useRef<number>(-1);
   const ytDriftCountRef = useRef<number>(0);
+  const ytAutoplayBlockedRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const visualizerBoxRef = useRef<HTMLDivElement | null>(null);
   const visualizerRef = useRef<VisualizerEngine | null>(null);
@@ -108,6 +109,16 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
   const [visualizerMode, setVisualizerMode] = useState<'wave' | 'spectrum' | 'psychedelic' | 'radial'>('wave');
   const [isVisualizerFullscreen, setIsVisualizerFullscreen] = useState<boolean>(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState<boolean>(false);
+  const [playerError, setPlayerError] = useState<string | null>(null);
+  const [ytReadyVersion, setYtReadyVersion] = useState(0);
+  const [nativeFallbackTrackId, setNativeFallbackTrackId] = useState<string | null>(null);
+  const nativeFallback = Boolean(currentTrack && nativeFallbackTrackId === currentTrack.id && currentTrack.source !== 'youtube');
+
+  useEffect(() => {
+    ytAutoplayBlockedRef.current = false;
+    setAutoplayBlocked(false);
+    setPlayerError(null);
+  }, [currentTrack?.id]);
   const [driftOffsetMs, setDriftOffsetMs] = useState<number>(0);
   const [syncStatus, setSyncStatus] = useState<'locked' | 'syncing'>('locked');
 
@@ -224,13 +235,17 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
     }
 
     if (audioRef.current && canvasRef.current) {
-      visualizerRef.current.init(audioRef.current, canvasRef.current);
+      visualizerRef.current.init(audioRef.current, canvasRef.current, !nativeFallback);
     }
 
     return () => {
       visualizerRef.current?.stop();
     };
-  }, []);
+  }, [nativeFallback]);
+
+  useEffect(() => {
+    visualizerRef.current?.setExternalSource(isYouTubeTrack || nativeFallback);
+  }, [isYouTubeTrack, nativeFallback]);
 
   // Update visualizer mode & current time
   useEffect(() => {
@@ -268,7 +283,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
       }
     }
     visualizerRef.current?.setVolume(effectiveVolume);
-  }, [volume, isMuted]);
+  }, [volume, isMuted, nativeFallback, isYouTubeTrack]);
 
   // Listen for external OS/browser volume changes & hardware volume keys (Android/Bluetooth/Media keys)
   useEffect(() => {
@@ -441,8 +456,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
             visualizerRef.current?.unlockContext();
           })
           .catch((err) => {
-            console.warn('Autoplay prevented by browser:', err);
-            setAutoplayBlocked(true);
+            if (err?.name === 'NotAllowedError') setAutoplayBlocked(true);
           });
       }
     }
@@ -536,26 +550,19 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
                 origin: window.location.origin,
               },
               events: {
-                onReady: (ev) => {
+                onReady: () => {
                   ytReadyRef.current = true;
                   ytLoadedVideoIdRef.current = targetVideoId;
-                  const p = ev.target;
-                  const pos = Math.max(0, getCalculatedServerTime());
-                  const playNow = playback.isPlaying;
-                  const effectiveVol = isMuted ? 0 : volume;
-                  try {
-                    p.setVolume(Math.round(effectiveVol * 100));
-                    if (effectiveVol <= 0.001) p.mute();
-                    else p.unMute();
-                    if (pos > 0.5) p.seekTo(pos, true);
-                    if (playNow) p.playVideo();
-                  } catch {
-                    // ignore
-                  }
+                  setYtReadyVersion(v => v + 1);
+                },
+                onAutoplayBlocked: () => {
+                  ytAutoplayBlockedRef.current = true;
+                  setAutoplayBlocked(true);
                 },
                 onStateChange: (ev) => {
                   ytStateRef.current = ev.data;
                   if (ev.data === 1) {
+                    ytAutoplayBlockedRef.current = false;
                     setAutoplayBlocked(false);
                     visualizerRef.current?.setExternalPlaying(true);
                   } else if (ev.data === 2) {
@@ -569,6 +576,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
                 },
                 onError: () => {
                   setAutoplayBlocked(false);
+                  setPlayerError('This YouTube video cannot be played here. Try another track.');
                 },
               },
             });
@@ -609,7 +617,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
       alignAudioToServer('explicit');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playback, currentTrack, isYouTubeTrack]);
+  }, [playback, currentTrack, isYouTubeTrack, ytReadyVersion, nativeFallback]);
 
   // Immediately sync when NTP clock offset calibrates or server heartbeat arrives
   useEffect(() => {
@@ -648,7 +656,9 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
         lastSeekAtRef.current = Date.now();
         try {
           ytPlayerRef.current.seekTo(target, true);
+          if (!isMuted && volume > 0) ytPlayerRef.current.unMute();
           ytPlayerRef.current.playVideo();
+          ytAutoplayBlockedRef.current = false;
           setCurrentTime(target);
           setAutoplayBlocked(false);
         } catch {
@@ -685,11 +695,11 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
       window.removeEventListener('touchstart', unlockAndPlay, true);
       window.removeEventListener('keydown', unlockAndPlay, true);
     };
-  }, [autoplayBlocked, playback.isPlaying, currentTrack, isYouTubeTrack, getCalculatedServerTime]);
+  }, [autoplayBlocked, playback.isPlaying, currentTrack, isYouTubeTrack, getCalculatedServerTime, isMuted, volume]);
 
   // YouTube Player time, duration & NTP drift watchdog polling
   useEffect(() => {
-    if (!isYouTubeTrack || !currentTrack) return;
+    if (!isYouTubeTrack || !currentTrack || playerError) return;
 
     const timer = setInterval(() => {
       const player = ytPlayerRef.current;
@@ -714,7 +724,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
         setDriftOffsetMs(Math.round(absDrift * 1000));
 
         if (shouldPlay) {
-          if (state === -1 || state === 5 || state === 2) {
+          if (!ytAutoplayBlockedRef.current && (state === -1 || state === 5 || state === 2)) {
             player.playVideo();
           }
           if (absDrift > 0.45 && Date.now() - lastSeekAtRef.current > 3000) {
@@ -739,7 +749,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
     }, 300);
 
     return () => clearInterval(timer);
-  }, [isYouTubeTrack, currentTrack, playback.isPlaying, isUserScrubbing, getCalculatedServerTime]);
+  }, [isYouTubeTrack, currentTrack, playback.isPlaying, isUserScrubbing, getCalculatedServerTime, playerError]);
 
   // Continuous 1.5-second auto-sync watchdog across mobile & desktop
   useEffect(() => {
@@ -846,7 +856,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
               setAutoplayBlocked(false);
               visualizerRef.current?.unlockContext();
             })
-            .catch(() => setAutoplayBlocked(true));
+            .catch((err) => { if (err?.name === 'NotAllowedError') setAutoplayBlocked(true); });
         }
       }
     };
@@ -892,7 +902,7 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
       audio.removeEventListener('playing', handlePlaying);
       audio.removeEventListener('ended', handleEnded);
     };
-  }, [isUserScrubbing, onNext, currentTrack, hasPlaybackControl, playback.isPlaying, getCalculatedServerTime, volume, isMuted]);
+  }, [isUserScrubbing, onNext, currentTrack, hasPlaybackControl, playback.isPlaying, getCalculatedServerTime, volume, isMuted, nativeFallback]);
 
   // Format seconds to mm:ss
   const formatTime = (seconds: number) => {
@@ -922,13 +932,22 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
       if (playback.isPlaying) {
         onPause(pos);
       } else {
+        // Start locally inside the gesture when possible. The room update
+        // will still supply the authoritative playback position.
+        if (isYouTubeTrack && ytPlayer && ytReadyRef.current) {
+          ytAutoplayBlockedRef.current = false;
+          if (!isMuted && volume > 0) ytPlayer.unMute();
+          ytPlayer.playVideo();
+        } else if (audio?.getAttribute('src')) {
+          void audio.play().catch(() => {});
+        }
         onPlay(pos);
       }
     } else if (playback.isPlaying) {
       // Partial-access listeners remain continuously auto-synced; tapping snaps immediately to live stream
       alignAudioToServer('force');
     }
-  }, [currentTime, hasPlaybackControl, isYouTubeTrack, playback.isPlaying, onPause, onPlay, alignAudioToServer]);
+  }, [currentTime, hasPlaybackControl, isYouTubeTrack, playback.isPlaying, onPause, onPlay, alignAudioToServer, isMuted, volume]);
 
   // Bind mobile hardware/lock-screen media session controls
   useEffect(() => {
@@ -1130,26 +1149,41 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
     <div className="surface-card rounded-2xl p-4 sm:p-5 md:p-6 relative overflow-hidden flex flex-col gap-5">
       {/* Hidden HTML5 Audio Element (playsInline & crossOrigin for iOS/Android mobile compatibility) */}
       <audio
+        key={nativeFallback ? 'native' : 'cors'}
         ref={audioRef}
-        crossOrigin="anonymous"
+        crossOrigin={nativeFallback ? undefined : 'anonymous'}
+        onError={() => {
+          if (!nativeFallback && currentTrack && !isYouTubeTrack) {
+            try {
+              const url = new URL(currentTrack.url, window.location.href);
+              if (url.origin !== window.location.origin) {
+                setNativeFallbackTrackId(currentTrack.id);
+                return;
+              }
+            } catch { /* Invalid media URL. */ }
+          }
+          if (currentTrack && !isYouTubeTrack) setPlayerError('Audio could not be loaded. Try another track.');
+        }}
         preload="auto"
         playsInline
       />
 
       {/* Autoplay block notification banner */}
+      {playerError && <p role="alert" className="text-sm text-amber-300">{playerError}</p>}
       {autoplayBlocked && playback.isPlaying && (
-        <div
+        <button
+          type="button"
           onClick={() => {
             const audio = audioRef.current;
             visualizerRef.current?.unlockContext();
             if (isYouTubeTrack && ytPlayerRef.current && ytReadyRef.current) {
               const target = Math.max(0, getCalculatedServerTime() + (playback.isPlaying ? 0.15 : 0));
               lastSeekAtRef.current = Date.now();
+              ytAutoplayBlockedRef.current = false;
+              if (!isMuted && volume > 0) ytPlayerRef.current.unMute();
               ytPlayerRef.current.seekTo(target, true);
               ytPlayerRef.current.playVideo();
               setCurrentTime(target);
-              setAutoplayBlocked(false);
-              visualizerRef.current?.setExternalPlaying(true);
             } else if (audio) {
               if (audio.readyState >= 1) {
                 const target = Math.max(0, getCalculatedServerTime() + (playback.isPlaying ? 0.1 : 0));
@@ -1171,8 +1205,8 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
           className="cursor-pointer bg-[#00ff66]/14 hover:bg-[#00ff66]/20 border border-[#00ff66]/80 rounded-xl p-3 text-center flex items-center justify-center gap-3 text-[#00ff66] font-mono text-xs md:text-sm font-bold shadow-[0_0_24px_rgba(0,255,102,0.22)] transition-all active:scale-[0.99]"
         >
           <Sparkles className="w-4 h-4 shrink-0 animate-pulse" />
-          <span>AUDIO READY: TAP TO UNMUTE &amp; SYNC WITH LIVE STREAM</span>
-        </div>
+          <span>Enable sound in this browser</span>
+        </button>
       )}
 
       {/* Top Visualizer Screen with Mode & Fullscreen Toggles */}
@@ -1194,6 +1228,11 @@ export const AudioPlayerDeck: React.FC<AudioPlayerDeckProps> = ({
           height={180}
           className="w-full h-full object-cover"
         />
+        {(isYouTubeTrack || nativeFallback) && (
+          <span className="absolute bottom-8 left-3 text-[10px] font-mono text-slate-400 pointer-events-none">
+            Animated visualizer · audio analysis unavailable
+          </span>
+        )}
 
         {/* Top-Right Visualizer Controls */}
         <div className={`absolute flex items-center gap-1.5 z-10 ${isVisualizerFullscreen ? 'top-4 right-4' : 'top-2.5 right-2.5'}`}>

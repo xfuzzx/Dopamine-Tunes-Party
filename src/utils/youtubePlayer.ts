@@ -28,6 +28,7 @@ declare global {
           playerVars?: Record<string, string | number>;
           events?: {
             onReady?: (event: { target: YTPlayerInstance }) => void;
+            onAutoplayBlocked?: (event: { target: YTPlayerInstance }) => void;
             onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
             onError?: (event: { data: number }) => void;
           };

@@ -12,6 +12,9 @@ export class VisualizerEngine {
   private nativeVolumeSupported = true;
   private mode: 'wave' | 'spectrum' | 'psychedelic' | 'radial' = 'wave';
   private externalPlaying = false;
+  private externalSource = false;
+  private analysisEnabled = true;
+  private graphPending: Promise<void> | null = null;
   private peaks: number[] = new Array(64).fill(0);
   private peakHoldFrames: number[] = new Array(64).fill(0);
   private onPlayingTapBound: (() => void) | null = null;
@@ -37,16 +40,22 @@ export class VisualizerEngine {
     return this.nativeVolumeSupported;
   }
 
-  private ensureAudioGraph() {
-    if (this.isConnected || !this.audioEl) return;
+  private async ensureAudioGraph() {
+    if (this.isConnected || !this.audioEl || !this.analysisEnabled || this.externalSource) return;
+    if (this.graphPending) return this.graphPending;
+    const audio = this.audioEl;
+    this.graphPending = (async () => {
     try {
       if (!this.audioContext) {
         const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
         this.audioContext = new AudioContextClass();
       }
       if (this.audioContext.state === 'suspended') {
-        this.audioContext.resume().catch(() => {});
+        await this.audioContext.resume();
       }
+      // Creating a media source redirects audio into the context. Keep native
+      // playback intact until the context is actually running.
+      if (this.audioContext.state !== 'running' || this.audioEl !== audio || this.externalSource) return;
 
       this.gainNode = this.audioContext.createGain();
       this.gainNode.gain.value = this.currentVolume;
@@ -55,7 +64,7 @@ export class VisualizerEngine {
       this.analyser.fftSize = 1024;
       this.analyser.smoothingTimeConstant = 0.82;
 
-      this.source = this.audioContext.createMediaElementSource(this.audioEl);
+      this.source = this.audioContext.createMediaElementSource(audio);
       this.source.connect(this.gainNode);
       this.gainNode.connect(this.analyser);
       this.analyser.connect(this.audioContext.destination);
@@ -64,18 +73,18 @@ export class VisualizerEngine {
     } catch (e) {
       console.warn('Web Audio single AudioContext / AnalyserNode graph setup error:', e);
     }
+    })().finally(() => { this.graphPending = null; });
+    return this.graphPending;
   }
 
-  public init(audioEl: HTMLAudioElement, canvasEl: HTMLCanvasElement) {
+  public init(audioEl: HTMLAudioElement, canvasEl: HTMLCanvasElement, analysisEnabled = true) {
     this.audioEl = audioEl;
+    this.analysisEnabled = analysisEnabled;
     this.canvas = canvasEl;
     this.ctx = canvasEl.getContext('2d');
 
     const tryTapStream = () => {
-      this.ensureAudioGraph();
-      if (this.audioContext && this.audioContext.state === 'suspended') {
-        this.audioContext.resume().catch(() => {});
-      }
+      void this.ensureAudioGraph();
     };
 
     if (this.onPlayingTapBound) {
@@ -95,6 +104,8 @@ export class VisualizerEngine {
 
     this.onUserGestureBound = resumeAudio;
     window.addEventListener('click', resumeAudio, { passive: true });
+    window.addEventListener('pointerdown', resumeAudio, { passive: true });
+    window.addEventListener('keydown', resumeAudio);
     window.addEventListener('touchstart', resumeAudio, { passive: true });
     window.addEventListener('touchend', resumeAudio, { passive: true });
 
@@ -121,8 +132,6 @@ export class VisualizerEngine {
       } catch {
         this.gainNode.gain.value = clamped;
       }
-    } else if (!this.isConnected && this.audioEl) {
-      this.ensureAudioGraph();
     }
   }
 
@@ -137,6 +146,10 @@ export class VisualizerEngine {
 
   public setExternalPlaying(playing: boolean) {
     this.externalPlaying = playing;
+  }
+
+  public setExternalSource(external: boolean) {
+    this.externalSource = external;
   }
 
   public setCurrentTime(time: number) {
@@ -161,6 +174,14 @@ export class VisualizerEngine {
       const height = this.canvas.height;
       const ctx = this.ctx;
       const isElPlaying = Boolean((this.audioEl && !this.audioEl.paused && !this.audioEl.ended) || this.externalPlaying);
+      const analyser = this.externalSource ? null : this.analyser;
+      const animationTime = performance.now() * 0.006;
+      // Embedded players do not expose PCM. Animate their visualizer using
+      // playback state and time, without presenting it as measured audio.
+      const animatedBin = (i: number) => isElPlaying
+        ? Math.max(0, Math.min(255, 115 + 65 * Math.sin(i * 0.37 + animationTime * 2)
+          + 45 * Math.sin(i * 0.13 - animationTime * 1.4)))
+        : 0;
 
       // Dark gritty clear with motion trail
       ctx.fillStyle = 'rgba(6, 7, 9, 0.45)';
@@ -193,7 +214,7 @@ export class VisualizerEngine {
 
         const baseTime = this.currentTime > 0 ? this.currentTime * 6 : Date.now() * 0.008;
 
-        if (!this.analyser) {
+        if (!analyser) {
           const amp = isElPlaying ? 0.38 : 0.08;
           const beat = isElPlaying ? (0.75 + 0.25 * Math.sin(baseTime * 3)) : 1.0;
           ctx.beginPath();
@@ -215,9 +236,9 @@ export class VisualizerEngine {
           return;
         }
 
-        const bufferLength = this.analyser.fftSize;
+        const bufferLength = analyser.fftSize;
         const dataArray = new Uint8Array(bufferLength);
-        this.analyser.getByteTimeDomainData(dataArray);
+        analyser.getByteTimeDomainData(dataArray);
 
         ctx.beginPath();
         const sliceWidth = (width * 1.0) / bufferLength;
@@ -249,10 +270,9 @@ export class VisualizerEngine {
         const barCount = 56;
         const barWidth = Math.floor(width / barCount) - 2;
 
-        if (!this.analyser) {
-          const time = Date.now() * 0.008;
+        if (!analyser) {
           for (let i = 0; i < barCount; i++) {
-            const h = Math.max(6, Math.sin(i * 0.3 + time) * 35 + 20);
+            const h = Math.max(4, animatedBin(i) / 255 * (height - 12));
             const x = i * (barWidth + 2);
             ctx.fillStyle = 'rgba(0, 255, 102, 0.5)';
             ctx.fillRect(x, height - h, barWidth, h);
@@ -260,9 +280,9 @@ export class VisualizerEngine {
           return;
         }
 
-        const bufferLength = this.analyser.frequencyBinCount;
+        const bufferLength = analyser.frequencyBinCount;
         const dataArray = new Uint8Array(bufferLength);
-        this.analyser.getByteFrequencyData(dataArray);
+        analyser.getByteFrequencyData(dataArray);
 
         for (let i = 0; i < barCount; i++) {
           const idx = Math.floor((i / barCount) * (bufferLength * 0.8));
@@ -301,13 +321,13 @@ export class VisualizerEngine {
       else if (this.mode === 'psychedelic') {
         const time = Date.now() * 0.003;
         let bass = 50;
-        if (this.analyser) {
-          const freqData = new Uint8Array(this.analyser.frequencyBinCount);
-          this.analyser.getByteFrequencyData(freqData);
+        if (analyser) {
+          const freqData = new Uint8Array(analyser.frequencyBinCount);
+          analyser.getByteFrequencyData(freqData);
           let sum = 0;
           for (let i = 0; i < 10; i++) sum += freqData[i];
           bass = sum / 10;
-        }
+        } else bass = animatedBin(2);
 
         const cx = width / 2;
         const cy = height / 2;
@@ -338,11 +358,10 @@ export class VisualizerEngine {
         const cy = height / 2;
         const innerRadius = Math.min(width, height) * 0.22;
 
-        if (!this.analyser) return;
-
-        const bufferLength = this.analyser.frequencyBinCount;
+        const bufferLength = analyser?.frequencyBinCount ?? 64;
         const dataArray = new Uint8Array(bufferLength);
-        this.analyser.getByteFrequencyData(dataArray);
+        if (analyser) analyser.getByteFrequencyData(dataArray);
+        else for (let i = 0; i < bufferLength; i++) dataArray[i] = animatedBin(i);
 
         const bins = 64;
         const angleStep = (Math.PI * 2) / bins;
@@ -398,18 +417,24 @@ export class VisualizerEngine {
     }
     if (this.onUserGestureBound) {
       window.removeEventListener('click', this.onUserGestureBound);
+      window.removeEventListener('pointerdown', this.onUserGestureBound);
+      window.removeEventListener('keydown', this.onUserGestureBound);
       window.removeEventListener('touchstart', this.onUserGestureBound);
       window.removeEventListener('touchend', this.onUserGestureBound);
     }
+    this.source?.disconnect();
+    this.gainNode?.disconnect();
+    this.analyser?.disconnect();
+    void this.audioContext?.close().catch(() => {});
+    this.source = null;
+    this.gainNode = null;
+    this.analyser = null;
+    this.audioContext = null;
+    this.isConnected = false;
+    this.graphPending = null;
   }
 
   public async unlockContext(): Promise<void> {
-    if (this.audioContext && this.audioContext.state === 'suspended') {
-      try {
-        await this.audioContext.resume();
-      } catch {
-        // ignore
-      }
-    }
+    await this.ensureAudioGraph();
   }
 }
